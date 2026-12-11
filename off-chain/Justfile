@@ -1,4 +1,4 @@
-# Off-chain component (Blaze) — GiftCard
+# Off-chain component (MeshJS + contracts-library) — TraceFI escrow
 # Part of TCG-Cardano
 
 # Install dependencies only when needed — node_modules is missing, or
@@ -13,24 +13,44 @@ _install:
 build: _install
     @npm run --silent build
 
+# Type-check without emitting (tests included).
+typecheck: _install
+    @npm run --silent typecheck
+
+# Offline ABI tests, plus the devnet end-to-end suite when a devnet is up
+# (it self-skips otherwise, so this stays green without Docker).
 test: _install
     @npm run --silent test
 
-# Status: show the loaded blueprint and whether the env is ready for txs.
+# Status: show the bundled validators and whether the env is ready for txs.
 dev: _install
     npm run start
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# The wallet address and the escrow script address.
+address: _install
+    npx tsx src/cli.ts address
 
-# Redeem the gift card locked at redeem script address <address> (printed by
-# `just create`).
-redeem address: _install
-    npx tsx src/cli.ts redeem {{address}}
+# Open an operation: mint the order NFT and lock <amount> ADA at the escrow
+# script. Submits to the local devnet if one is running (INDEXER_URL in ../.env),
+# else to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way.
+create order-id seller amount deadline: _install
+    npx tsx src/cli.ts create {{order-id}} --seller {{seller}} --amount {{amount}} --deadline {{deadline}}
+
+# Release the funds of order <unit> to the seller (buyer signs).
+release unit: _install
+    npx tsx src/cli.ts release {{unit}}
+
+# Refund order <unit> to the buyer after the deadline (buyer signs).
+refund unit: _install
+    npx tsx src/cli.ts refund {{unit}}
+
+# Arbiter resolves order <unit>, paying the seller or the buyer.
+resolve unit to: _install
+    npx tsx src/cli.ts resolve {{unit}} --to {{to}}
+
+# Show the terms of order <unit>, rebuilt from the on-chain datum.
+show unit: _install
+    npx tsx src/cli.ts show {{unit}}
 
 clean:
     @rm -rf node_modules dist

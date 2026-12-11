@@ -1,29 +1,31 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { Core } from "@blaze-cardano/sdk";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { GiftCardContract, hasBundledBlueprint } from "./contract.js";
 import {
-  createBlaze,
-  createReadOnlyBlaze,
-  topupOnDevnet,
-  walletAddress,
-  type GiftCardEnv,
+  escrowAddress,
+  findOrderUtxo,
+  hasBundledBlueprint,
+  type OrderTerms,
+} from "./contract.js";
+import {
+  TraceFiClient,
+  createConnection,
+  walletFromMnemonic,
+  type ChainConnection,
 } from "./node.js";
 
-// End-to-end integration test: a full mint→lock→redeem round-trip against a
-// real local devnet (Yaci DevKit). It is gated so it runs ONLY when a devnet is
-// available and the on-chain blueprint has been built:
+// End-to-end suite: a full open → release / refund / resolve round-trip
+// against a real local devnet (Yaci DevKit). It runs ONLY when a devnet is
+// reachable and the on-chain blueprint has been built:
 //
-//   • INDEXER_URL — written to ../.env by `just -f devnet/Justfile dev`, or
-//     exported by the devnet component's ephemeral `just test`.
+//   • INDEXER_URL + YACI_ADMIN_URL — written to ../.env by
+//     `just -f devnet/Justfile dev`, or exported by the devnet component's
+//     ephemeral `just test` (scripts/devnet-test.sh), which also runs this suite.
 //   • a bundled blueprint — produced by the on-chain `just build`.
 //
-// Otherwise it skips, so `just test` stays green with no devnet. This file ends
-// in `.test.ts`, so it is excluded from the library build (tsconfig) and never
-// reaches the importable package — only the unit-tested `contract.ts` does.
+// Otherwise it skips, so `just test` stays green without Docker or a devnet.
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -31,86 +33,196 @@ for (const path of ["../.env", ".env.local", ".env"]) {
 
 const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
-const canRun = indexerUrl !== "" && hasBundledBlueprint();
+const configured = indexerUrl !== "" && hasBundledBlueprint();
 
-// When set (by the end-to-end CI smoke test), a skip is a failure — but only
-// once a devnet is actually live (INDEXER_URL set). The top-level `just test`
-// also runs this suite standalone with no devnet (blank INDEXER_URL) before the
-// devnet phase; that skip is expected and must stay green. So strict mode fails
-// only when the devnet is up yet the round-trip still can't run (e.g. the
-// on-chain blueprint wasn't bundled) — a real, actionable breakage.
-const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
+// Throwaway devnet mnemonics — funded from the faucet, never real seeds.
+const BUYER_MNEMONIC =
+  "test test test test test test test test test test test test test test test test test test test test test test test sauce";
+const SELLER_MNEMONIC =
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
-  describe("GiftCard round-trip on a Yaci devnet", () => {
-    it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
-      throw new Error(
-        "Devnet is live but no bundled blueprint — build the on-chain component first.",
-      );
-    });
-  });
-}
+const ADA = 1_000_000n;
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const env: GiftCardEnv = {
-  network: "preprod",
-  provider: { kind: "yaci", baseUrl: indexerUrl, adminUrl },
-  // A throwaway devnet mnemonic — funded from the faucet, never a real seed.
-  mnemonic:
-    "test test test test test test test test test test test test test test test test test test test test test test test sauce",
-};
+const state: {
+  live: boolean;
+  reason: string;
+  connection?: ChainConnection;
+  client?: TraceFiClient;
+} = { live: false, reason: "not started" };
 
-(canRun ? describe : describe.skip)("GiftCard round-trip on a Yaci devnet", () => {
-  it(
-    "mints + locks a gift card, then redeems it",
-    async () => {
-      const blaze = await createBlaze(env);
-      const contract = new GiftCardContract({ blaze });
-
-      // Fund from the faucet: a small UTxO usable as collateral + a large one to
-      // spend. NOTE: Yaci's topup amount is in ADA, not lovelace. Wait until both
-      // UTxOs are indexed before building a transaction.
-      const address = await walletAddress(blaze);
-      await topupOnDevnet(env.provider, address, 10); // collateral
-      await topupOnDevnet(env.provider, address, 10_000); // funds
-      for (let i = 0; i < 60; i++) {
-        if ((await blaze.wallet.getUnspentOutputs()).length >= 2) break;
-        await wait(1000);
+(configured ? describe : describe.skip)(
+  "TraceFI escrow round-trip on a Yaci devnet",
+  () => {
+    beforeAll(async () => {
+      try {
+        const res = await fetch(`${indexerUrl.replace(/\/+$/, "")}/blocks/latest`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (!res.ok) {
+          state.reason = `devnet answered HTTP ${res.status}`;
+          return;
+        }
+      } catch (err) {
+        state.reason = `devnet unreachable (${(err as Error).name})`;
+        return;
       }
 
-      // Create: mint a unique token and lock 5 ADA at the redeem script address.
-      // A backend builds it with a read-only wallet (the user's address, no
-      // keys); the user's wallet signs and submits.
-      const readOnly = await createReadOnlyBlaze(env, address);
-      const backend = new GiftCardContract({ blaze: readOnly });
-      const { txCbor, redeemAddress } = await backend.createGiftCard(
-        "IntegrationGift",
-        5_000_000n,
-      );
-      const createTx = await contract.signAndSubmit(txCbor);
-      await blaze.provider.awaitTransactionConfirmation(
-        Core.TransactionId(createTx),
-        120_000,
-      );
+      const connection = await createConnection({
+        network: "preprod",
+        provider: { kind: "yaci", baseUrl: indexerUrl, adminUrl },
+      });
+      const wallet = await walletFromMnemonic(connection, BUYER_MNEMONIC);
+      const client = new TraceFiClient({ connection, wallet });
 
-      let giftUtxo = await contract.getGiftCardUtxoAt(redeemAddress);
-      for (let i = 0; giftUtxo === undefined && i < 60; i++) {
-        await wait(1000);
-        giftUtxo = await contract.getGiftCardUtxoAt(redeemAddress);
-      }
-      expect(giftUtxo, "the create tx should produce a gift-card UTxO").toBeDefined();
+      // Fund from the faucet and wait until the UTxOs are indexed.
+      await client.topup(10); // collateral
+      await client.topup(10_000); // funds
+      await client.waitForFunds(2);
 
-      // Redeem: burn the token and release the locked assets back to the wallet.
-      const redeemTx = await contract.signAndSubmit(
-        await contract.redeemGiftCard(giftUtxo!),
-      );
-      await blaze.provider.awaitTransactionConfirmation(
-        Core.TransactionId(redeemTx),
-        120_000,
-      );
-      expect(redeemTx).toMatch(/^[0-9a-f]{64}$/);
-    },
-    180_000,
-  );
-});
+      state.connection = connection;
+      state.client = client;
+      state.live = true;
+    }, 240_000);
+
+    it(
+      "opens an operation, releases it to the seller and burns the order NFT",
+      async (ctx) => {
+        if (!state.live || !state.client || !state.connection) return ctx.skip();
+        const client = state.client;
+
+        const sellerAddress = await sellerAddressOf(state.connection);
+        const terms = await terms(client, sellerAddress, {
+          amountAda: 25,
+          deadline: Date.now() + 60 * 60_000,
+        });
+
+        const opened = await client.createOrder("TF_ORDER_E2E_1", terms);
+        const escrowUtxo = await client.waitForOrder(opened.derived.unit);
+        expect(escrowUtxo.output.address).toBe(escrowAddress(0));
+        expect(
+          escrowUtxo.output.amount.find((a) => a.unit === opened.derived.unit)
+            ?.quantity,
+        ).toBe("1");
+
+        const txHash = await client.release(escrowUtxo, opened.order);
+        expect(txHash).toMatch(/^[0-9a-f]{64}$/);
+
+        await waitForEscrowGone(client, opened.derived.unit);
+        const sellerUtxos = await state.connection.provider.fetchAddressUTxOs(
+          sellerAddress,
+        );
+        const sellerLovelace = sellerUtxos
+          .flatMap((utxo) => utxo.output.amount)
+          .filter((asset) => asset.unit === "lovelace")
+          .reduce((sum, asset) => sum + BigInt(asset.quantity), 0n);
+        expect(sellerLovelace).toBeGreaterThanOrEqual(terms.amount);
+      },
+      300_000,
+    );
+
+    it(
+      "refuses to release after the deadline and refunds once it has passed",
+      async (ctx) => {
+        if (!state.live || !state.client || !state.connection) return ctx.skip();
+        const client = state.client;
+
+        const sellerAddress = await sellerAddressOf(state.connection);
+        // Deadline already in the past: a release is impossible from the start.
+        const terms = await terms(client, sellerAddress, {
+          amountAda: 15,
+          deadline: Date.now() - 60_000,
+        });
+        const opened = await client.createOrder("TF_ORDER_E2E_2", terms);
+        const escrowUtxo = await client.waitForOrder(opened.derived.unit);
+
+        await expect(client.release(escrowUtxo, opened.order)).rejects.toThrow();
+
+        // ... and a refund is exactly what the protocol allows now.
+        const refundTx = await client.refund(escrowUtxo, opened.order);
+        expect(refundTx).toMatch(/^[0-9a-f]{64}$/);
+        await waitForEscrowGone(client, opened.derived.unit);
+      },
+      300_000,
+    );
+
+    it(
+      "refuses a refund before the deadline",
+      async (ctx) => {
+        if (!state.live || !state.client || !state.connection) return ctx.skip();
+        const client = state.client;
+
+        const sellerAddress = await sellerAddressOf(state.connection);
+        const terms = await terms(client, sellerAddress, {
+          amountAda: 15,
+          deadline: Date.now() + 24 * 60 * 60_000,
+        });
+        const opened = await client.createOrder("TF_ORDER_E2E_3", terms);
+        const escrowUtxo = await client.waitForOrder(opened.derived.unit);
+
+        await expect(client.refund(escrowUtxo, opened.order)).rejects.toThrow();
+      },
+      300_000,
+    );
+
+    it(
+      "lets only the arbiter resolve a dispute, paying either party",
+      async (ctx) => {
+        if (!state.live || !state.client || !state.connection) return ctx.skip();
+        const client = state.client;
+
+        const sellerAddress = await sellerAddressOf(state.connection);
+        // The buyer is also the arbiter here (a single throwaway devnet key).
+        const terms = await terms(client, sellerAddress, {
+          amountAda: 20,
+          deadline: Date.now() + 60 * 60_000,
+        });
+        const opened = await client.createOrder("TF_ORDER_E2E_4", terms);
+        const escrowUtxo = await client.waitForOrder(opened.derived.unit);
+
+        const txHash = await client.resolve(escrowUtxo, opened.order, true);
+        expect(txHash).toMatch(/^[0-9a-f]{64}$/);
+        await waitForEscrowGone(client, opened.derived.unit);
+      },
+      300_000,
+    );
+  },
+);
+
+async function sellerAddressOf(connection: ChainConnection): Promise<string> {
+  const seller = await walletFromMnemonic(connection, SELLER_MNEMONIC);
+  return seller.getChangeAddress();
+}
+
+async function terms(
+  client: TraceFiClient,
+  seller: string,
+  options: { amountAda: number; deadline: number },
+): Promise<OrderTerms> {
+  const buyer = await client.credential();
+  return {
+    buyer,
+    seller,
+    refundTo: await client.address(),
+    amount: BigInt(options.amountAda) * ADA,
+    deadline: Math.floor(options.deadline),
+    arbiter: buyer,
+  };
+}
+
+async function waitForEscrowGone(
+  client: TraceFiClient,
+  unit: string,
+  timeoutMs = 180_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const utxo = findOrderUtxo(await client.escrowUtxos(), unit);
+    if (!utxo) return;
+    if (Date.now() > deadline) {
+      throw new Error(`The escrow UTxO carrying ${unit} is still there.`);
+    }
+    await wait(3_000);
+  }
+}

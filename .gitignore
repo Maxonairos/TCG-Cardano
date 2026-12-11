@@ -32,7 +32,7 @@ on-chain/plutus.json
 # Only blueprint/.gitkeep is tracked; `plutus.json` may legitimately be absent.
 /blueprint/plutus.json
 
-# --- Off-chain (Blaze / TypeScript) ---
+# --- Off-chain (MeshJS / TypeScript) ---
 node_modules/
 off-chain/dist/
 *.tsbuildinfo

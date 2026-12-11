@@ -3,7 +3,7 @@ version = "0.0.0"
 compiler = "v1.1.24"
 plutus = "v3"
 license = "Apache-2.0"
-description = "On-chain validators for TCG-Cardano"
+description = "On-chain validators for TCG-Cardano (TraceFI escrow protocol)"
 
 [repository]
 user = "TCG-Cardano"
@@ -13,6 +13,14 @@ platform = "github"
 [[dependencies]]
 name = "aiken-lang/stdlib"
 version = "v4.0.0"
+source = "github"
+
+# Reusable authorization primitives (Credential-based, composable with smart
+# wallets, multisigs and DAOs). TraceFi uses `authorization.is_authorized` for
+# buyer, refund and arbiter checks. https://github.com/input-output-hk/contracts-library
+[[dependencies]]
+name = "input-output-hk/contracts-library-aiken"
+version = "v0.2.0"
 source = "github"
 
 [config]

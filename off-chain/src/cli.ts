@@ -1,175 +1,277 @@
-import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
+/**
+ * Runnable entry point for `just dev` / `npm start` and the protocol commands.
+ *
+ *   npm start                     # status: blueprint + environment readiness
+ *   npx tsx src/cli.ts address
+ *   npx tsx src/cli.ts create TF_ORDER_000001 \
+ *       --seller addr_test1... --amount 25 --deadline 2026-12-31T23:59:59Z
+ *   npx tsx src/cli.ts show     <unit>
+ *   npx tsx src/cli.ts release  <unit>
+ *   npx tsx src/cli.ts refund   <unit>
+ *   npx tsx src/cli.ts resolve  <unit> --to seller|buyer
+ *
+ * `<unit>` is the order NFT unit printed by `create` (policy id + asset name).
+ * Resolution commands rebuild the order from the on-chain datum, so no local
+ * state is needed: anyone who can read the chain can act on an order.
+ */
+
+import { deserializeAddress } from "@meshsdk/core";
+
 import {
-  createGiftCardContractFromEnv,
+  MIN_ESCROW_LOVELACE,
+  escrowAddress,
+  getBundledValidators,
+  hasBundledBlueprint,
+  hexToText,
+  type Credential,
+  type OrderDescriptor,
+  type OrderTerms,
+} from "./contract.js";
+import {
+  createTraceFiClientFromEnv,
   loadEnv,
-  topupOnDevnet,
-  walletAddress,
+  type TraceFiClient,
 } from "./node.js";
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const ADA = 1_000_000;
 
-/** How long `redeem` waits for the gift-card UTxO to appear. */
-const REDEEM_WAIT_MS = 180_000;
-
-/**
- * Build a transaction, retrying while the provider's script evaluator catches
- * up. Blockfrost can report a transaction as confirmed a few seconds before its
- * evaluator knows the new outputs, so spending fresh outputs (e.g. right after
- * the previous `create` or `redeem`) briefly fails with "evaluation failure".
- */
-async function buildWithEvaluationRetry<T>(build: () => Promise<T>): Promise<T> {
-  const attempts = 6;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await build();
-    } catch (err) {
-      const evaluationFailed =
-        err instanceof Error && err.message.includes("evaluation failure");
-      if (!evaluationFailed || attempt === attempts) throw err;
-      console.log("Script evaluation failed; the provider may still be indexing. Retrying in 10s…");
-      await wait(10_000);
-    }
-  }
+function usage(): string {
+  return [
+    "usage:",
+    "  address",
+    "  create <orderId> --seller <address> --amount <ada> --deadline <iso|ms> [--arbiter <address|keyhash>] [--refund-to <address>]",
+    "  show <unit>",
+    "  release <unit>",
+    "  refund <unit>",
+    "  resolve <unit> --to seller|buyer",
+  ].join("\n");
 }
 
-// Runnable entry point for `just dev` / `npm start` and the `create` / `redeem`
-// commands. It submits real transactions when the blueprint is bundled and the
-// required environment variables are present, and degrades to guidance
-// otherwise. The blueprint is bundled from ../blueprint/plutus.json before this
-// runs (the npm "pre" hooks call scripts/bundle-blueprint.mjs).
-//
-//   npm start                       # status: blueprint + env readiness
-//   npx tsx src/cli.ts create <name> <lovelace>
-//   npx tsx src/cli.ts redeem <redeemAddress>
+/** `--flag value` pairs, with the remaining words as positionals. */
+function parseArgs(args: readonly string[]): {
+  positional: string[];
+  flags: Map<string, string>;
+  booleans: Set<string>;
+} {
+  const positional: string[] = [];
+  const flags = new Map<string, string>();
+  const booleans = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const name = arg.slice(2);
+    const next = args[i + 1];
+    if (next === undefined || next.startsWith("--")) booleans.add(name);
+    else {
+      flags.set(name, next);
+      i++;
+    }
+  }
+  return { positional, flags, booleans };
+}
+
+function requireFlag(flags: Map<string, string>, name: string): string {
+  const value = flags.get(name);
+  if (value === undefined) throw new Error(`Missing --${name}.\n${usage()}`);
+  return value;
+}
+
+/** An arbiter is either a bech32/key address (its payment key signs) or a key hash. */
+function credentialFrom(value: string): Credential {
+  if (/^[0-9a-fA-F]{56}$/.test(value)) {
+    return { kind: "key", hash: value.toLowerCase() };
+  }
+  // A script address would need its approving script to authorize; this CLI
+  // only supports key credentials, which is what `deserializeAddress` reports.
+  return { kind: "key", hash: paymentKeyHash(value) };
+}
+
+function paymentKeyHash(address: string): string {
+  const { pubKeyHash } = deserializeAddress(address);
+  if (!pubKeyHash) throw new Error(`${address} has no payment key hash.`);
+  return pubKeyHash;
+}
+
+function parseDeadline(value: string): number {
+  if (/^\d+$/.test(value)) return Number(value);
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) {
+    throw new Error(`Cannot read --deadline "${value}" as ISO time or ms.`);
+  }
+  return ms;
+}
+
+function parseAmount(value: string): bigint {
+  const amount = Math.round(Number(value) * ADA);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error(`Cannot read --amount "${value}" as ADA.`);
+  }
+  if (BigInt(amount) < MIN_ESCROW_LOVELACE) {
+    throw new Error(
+      `An order needs at least ${Number(MIN_ESCROW_LOVELACE) / ADA} ADA ` +
+        "(the escrow output's min-UTxO).",
+    );
+  }
+  return BigInt(amount);
+}
+
+async function termsFrom(
+  client: TraceFiClient,
+  flags: Map<string, string>,
+): Promise<OrderTerms> {
+  const buyer = await client.credential();
+  const seller = requireFlag(flags, "seller");
+  return {
+    buyer,
+    seller,
+    refundTo: flags.get("refund-to") ?? (await client.address()),
+    amount: parseAmount(requireFlag(flags, "amount")),
+    deadline: parseDeadline(requireFlag(flags, "deadline")),
+    arbiter: flags.get("arbiter")
+      ? credentialFrom(flags.get("arbiter")!)
+      : buyer,
+  };
+}
+
+function printOrder(order: OrderDescriptor, unit: string, escrow: string): void {
+  const { terms } = order;
+  console.log(`  order id:  ${hexToText(order.orderId)} (${order.orderId})`);
+  console.log(`  unit:      ${unit}`);
+  console.log(`  escrow:    ${escrow}`);
+  console.log(`  amount:    ${Number(terms.amount) / ADA} ADA`);
+  console.log(
+    `  deadline:  ${new Date(terms.deadline).toISOString()} (${terms.deadline})`,
+  );
+  console.log(`  seller:    ${terms.seller}`);
+  console.log(`  refund to: ${terms.refundTo}`);
+  console.log(`  buyer:     ${terms.buyer.kind}:${terms.buyer.hash}`);
+  console.log(`  arbiter:   ${terms.arbiter.kind}:${terms.arbiter.hash}`);
+  console.log(`  seed:      ${order.seed.txHash}#${order.seed.outputIndex}`);
+}
+
+async function client(): Promise<TraceFiClient> {
+  const env = loadEnv();
+  if (!env.ok) {
+    throw new Error(
+      `Missing required configuration: ${env.missing.join(", ")}. See .env.example.`,
+    );
+  }
+  return createTraceFiClientFromEnv({ env: env.env });
+}
 
 function printStatus(): void {
   if (!hasBundledBlueprint()) {
     console.log("No blueprint bundled.");
-    console.log(
-      "Build the on-chain component first:  just -f ../on-chain/Justfile build",
-    );
+    console.log("Build the on-chain component first:  just -f ../on-chain/Justfile build");
     return;
   }
-
-  const { giftCard, redeem } = getBundledValidators();
+  const { escrow, orderPolicy } = getBundledValidators();
   console.log("Bundled on-chain blueprint:");
-  console.log(`  gift_card (mint):  ${giftCard.length} hex chars`);
-  console.log(`  redeem    (spend): ${redeem.length} hex chars`);
+  console.log(`  escrow       (spend): ${escrow.length} hex chars`);
+  console.log(`  order_policy (mint):  ${orderPolicy.length} hex chars`);
+  console.log(`  escrow address:       ${escrowAddress(0)}`);
   console.log("");
 
   const env = loadEnv();
   if (env.ok) {
-    console.log("Environment ready.");
-    console.log("Run a transaction:");
-    console.log("  npx tsx src/cli.ts create <tokenName> <lovelace>");
-    console.log("  npx tsx src/cli.ts redeem <redeemAddress>");
+    console.log(`Environment ready (${env.env.network}, ${env.env.provider.kind}).`);
   } else {
     console.log("To submit transactions, set the following (see .env.example):");
     for (const key of env.missing) console.log(`  - ${key}`);
   }
 }
 
-function requireEnv() {
-  if (!hasBundledBlueprint()) {
-    throw new Error(
-      "No blueprint bundled. Build on-chain first: " +
-        "just -f ../on-chain/Justfile build",
-    );
-  }
-  const env = loadEnv();
-  if (!env.ok) {
-    throw new Error(
-      `Missing required configuration: ${env.missing.join(", ")}. ` +
-        "See .env.example.",
-    );
-  }
-  return env.env;
-}
-
-async function create(tokenName: string, lovelace: string): Promise<void> {
-  const env = requireEnv();
-  const { contract, blaze, provider } = await createGiftCardContractFromEnv({ env });
-
-  // On a local devnet, top the wallet up from the faucet so a fresh wallet has
-  // funds + a separate collateral UTxO. Amounts are in ADA. No-op on Blockfrost.
-  const address = await walletAddress(blaze);
-  const topped = await topupOnDevnet(provider, address, 10); // collateral
-  if (topped) {
-    await topupOnDevnet(provider, address, 10_000); // funds
-    console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
-    // Wait until the faucet UTxOs are indexed before building.
-    for (let i = 0; i < 60; i++) {
-      const utxos = await blaze.wallet.getUnspentOutputs();
-      if (utxos.length >= 2) break;
-      await wait(1000);
-    }
-  }
-
-  const { tx, redeemAddress } = await buildWithEvaluationRetry(() =>
-    contract.createGiftCard(tokenName, BigInt(lovelace)),
-  );
-  const txHash = await contract.signAndSubmit(tx);
-
-  console.log(`Gift card "${tokenName}" created.`);
-  console.log(`  tx:      ${txHash}`);
-  console.log(`  address: ${redeemAddress}`);
-  console.log("Once it is confirmed on chain, redeem it with:");
-  console.log(`  npx tsx src/cli.ts redeem ${redeemAddress}`);
-}
-
-async function redeem(redeemAddress: string): Promise<void> {
-  const env = requireEnv();
-  const { contract } = await createGiftCardContractFromEnv({ env });
-
-  // Wait for the create tx to be confirmed and indexed (a public testnet block
-  // can take a minute or more), then locate the gift-card UTxO.
-  const deadline = Date.now() + REDEEM_WAIT_MS;
-  let giftCardUtxo = await contract.getGiftCardUtxoAt(redeemAddress);
-  while (giftCardUtxo === undefined && Date.now() < deadline) {
-    await wait(3000);
-    giftCardUtxo = await contract.getGiftCardUtxoAt(redeemAddress);
-  }
-  if (giftCardUtxo === undefined) {
-    throw new Error(
-      `No gift-card UTxO found at ${redeemAddress} after ${REDEEM_WAIT_MS / 1000}s. ` +
-        "Check that the create tx is confirmed, then retry.",
-    );
-  }
-
-  const tx = await buildWithEvaluationRetry(() => contract.redeemGiftCard(giftCardUtxo));
-  const txHash = await contract.signAndSubmit(tx);
-
-  console.log("Gift card redeemed; assets released to your wallet.");
-  console.log(`  tx: ${txHash}`);
-}
-
 async function main(): Promise<void> {
-  const [command, ...args] = process.argv.slice(2);
+  const [command, ...rest] = process.argv.slice(2);
+  const args = parseArgs(rest);
 
   switch (command) {
     case undefined:
     case "status":
       printStatus();
-      break;
-    case "create":
-      if (args.length < 2) {
-        throw new Error("usage: create <tokenName> <lovelace>");
+      return;
+
+    case "address": {
+      const tracefi = await client();
+      console.log(await tracefi.address());
+      console.log(`escrow: ${tracefi.escrowAddress()}`);
+      return;
+    }
+
+    case "create": {
+      const [orderId] = args.positional;
+      if (!orderId) throw new Error(`Missing <orderId>.\n${usage()}`);
+      const tracefi = await client();
+      const terms = await termsFrom(tracefi, args.flags);
+
+      const topped = await tracefi.topup(10);
+      if (topped) {
+        console.log("Funded the wallet from the devnet faucet.");
+        await tracefi.waitForFunds(2);
       }
-      await create(args[0]!, args[1]!);
-      break;
-    case "redeem":
-      if (args.length < 1) {
-        throw new Error("usage: redeem <redeemAddress>");
+
+      const opened = await tracefi.createOrder(orderId, terms);
+      console.log(`Order "${orderId}" created in ${opened.txHash}.`);
+      printOrder(opened.order, opened.derived.unit, opened.derived.escrowAddress);
+      console.log("\nWait for confirmation, then resolve it with:");
+      console.log(`  npx tsx src/cli.ts release ${opened.derived.unit}`);
+      console.log(`  npx tsx src/cli.ts refund  ${opened.derived.unit}`);
+      return;
+    }
+
+    case "show": {
+      const unit = args.positional[0];
+      if (!unit) throw new Error(`Missing <unit>.\n${usage()}`);
+      const tracefi = await client();
+      const found = await tracefi.findOrder(unit);
+      console.log(`Order at ${found.escrowUtxo.input.txHash}#${found.escrowUtxo.input.outputIndex}:`);
+      printOrder(found.order, unit, found.derived.escrowAddress);
+      return;
+    }
+
+    case "release": {
+      const unit = args.positional[0];
+      if (!unit) throw new Error(`Missing <unit>.\n${usage()}`);
+      const tracefi = await client();
+      const { escrowUtxo, order } = await tracefi.findOrder(unit);
+      const txHash = await tracefi.release(escrowUtxo, order);
+      console.log(`Released ${Number(order.terms.amount) / ADA} ADA to the seller in ${txHash}.`);
+      return;
+    }
+
+    case "refund": {
+      const unit = args.positional[0];
+      if (!unit) throw new Error(`Missing <unit>.\n${usage()}`);
+      const tracefi = await client();
+      const { escrowUtxo, order } = await tracefi.findOrder(unit);
+      const txHash = await tracefi.refund(escrowUtxo, order);
+      console.log(`Refunded ${Number(order.terms.amount) / ADA} ADA to the buyer in ${txHash}.`);
+      return;
+    }
+
+    case "resolve": {
+      const unit = args.positional[0];
+      if (!unit) throw new Error(`Missing <unit>.\n${usage()}`);
+      const to = args.flags.get("to");
+      if (to !== "seller" && to !== "buyer") {
+        throw new Error(`--to must be "seller" or "buyer".\n${usage()}`);
       }
-      await redeem(args[0]!);
-      break;
+      const tracefi = await client();
+      const { escrowUtxo, order } = await tracefi.findOrder(unit);
+      const txHash = await tracefi.resolve(escrowUtxo, order, to === "seller");
+      console.log(`Arbiter resolved the order in favour of the ${to} in ${txHash}.`);
+      return;
+    }
+
     default:
-      throw new Error(`Unknown command "${command}". Use: status | create | redeem`);
+      throw new Error(`Unknown command "${command}".\n${usage()}`);
   }
 }
 
 main()
-  // The Kupmios provider holds an Ogmios WebSocket open; exit explicitly.
   .then(() => process.exit(0))
   .catch((err) => {
     console.error(err instanceof Error ? err.message : err);
