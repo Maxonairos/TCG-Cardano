@@ -1,0 +1,60 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "omniroute": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "OmniRoute",
+      "options": {
+        "baseURL": "http://localhost:20128/v1",
+        "apiKey": "sk-ea327cb1ba696fc5-30dfc2-35e5894b"
+      },
+      "models": {
+        "gemini/gemini-3-flash-preview": {
+          "name": "Gemini-3-flash-preview (gratis, via OmniRoute)"
+        },
+        "cx/gpt-5.6-terra": {
+          "name": "GPT 5.6 Terra"
+        },
+        "cx/gpt-5.6-terra-ultra": {
+          "name": "GPT 5.6 Terra Ultra"
+        },
+        "cx/gpt-5.6-terra-max": {
+          "name": "GPT 5.6 Terra Max"
+        },
+        "cx/gpt-5.6-terra-xhigh": {
+          "name": "GPT 5.6 Terra XHigh"
+        },
+        "cx/gpt-5.6-terra-high": {
+          "name": "GPT 5.6 Terra High"
+        },
+        "cx/gpt-5.6-terra-medium": {
+          "name": "GPT 5.6 Terra Medium"
+        },
+        "cx/gpt-5.6-terra-low": {
+          "name": "GPT 5.6 Terra Low"
+        },
+        "cx/gpt-5.6-luna": {
+          "name": "GPT 5.6 Luna"
+        },
+        "cx/gpt-5.6-luna-max": {
+          "name": "GPT 5.6 Luna Max"
+        },
+        "cx/gpt-5.6-luna-xhigh": {
+          "name": "GPT 5.6 Luna XHigh"
+        },
+        "cx/gpt-5.6-luna-high": {
+          "name": "GPT 5.6 Luna High"
+        },
+        "cx/gpt-5.6-luna-medium": {
+          "name": "GPT 5.6 Luna Medium"
+        },
+        "cx/gpt-5.6-luna-low": {
+          "name": "GPT 5.6 Luna Low"
+        },
+        "cx/gpt-5.5-high": {
+          "name": "GPT 5.5 High"
+        }
+      }
+    }
+  }
+}
