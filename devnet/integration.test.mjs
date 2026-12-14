@@ -111,7 +111,25 @@ async function main() {
   }
   pass(`Indexer serving the chain (latest block: hash=${block.hash}, height=${block.height}, slot=${block.slot}).`);
 
-  // 2. Blueprint — produced by the on-chain `just build`. Optional: a project
+  // 2. Protocol parameters — the devnet has to be Conway-capable. The blueprint
+  //    is Plutus V3 and Mesh refuses to evaluate a script whose cost model the
+  //    chain does not publish, so a Babbage-era Yaci (the Docker image, yaci-cli
+  //    0.0.15) cannot run this project at all. Catch that here, where the fix
+  //    can be named, instead of deep inside a transaction build.
+  const params = await getJson("epochs/latest/parameters");
+  const models = Object.keys(params.cost_models_raw ?? {});
+  if (!models.includes("PlutusV3")) {
+    fail(
+      `The devnet publishes no PlutusV3 cost model (found: ${models.join(", ") || "none"}). ` +
+        "The TraceFI blueprint is Plutus V3: run Yaci DevKit 0.12+ (`yaci-cli`), not the Docker image.",
+    );
+  }
+  pass(
+    `Protocol parameters served (PlutusV3 cost model present, min_fee_a=${params.min_fee_a}, ` +
+      `coins_per_utxo_size=${params.coins_per_utxo_size}).`,
+  );
+
+  // 3. Blueprint — produced by the on-chain `just build`. Optional: a project
   //    may not have built (or may not have) an on-chain component yet.
   if (existsSync(blueprintPath)) {
     let blueprint;

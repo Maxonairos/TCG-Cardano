@@ -116,6 +116,53 @@ describe.runIf(bundled)("TraceFI contract bindings", () => {
     ).not.toBe(derived.policyId);
   });
 
+  it("locks the agreed amount and the order NFT in one escrow output", () => {
+    const order: OrderDescriptor = {
+      orderId: textToHex("TF_ORDER_000003"),
+      seed: { txHash: "77".repeat(32), outputIndex: 0 },
+      terms: {
+        buyer: { kind: "key", hash: "88".repeat(28) },
+        seller: "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t",
+        refundTo:
+          "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t",
+        amount: 7_000_000n,
+        deadline: 1_800_000_000_000,
+        arbiter: { kind: "key", hash: "99".repeat(28) },
+      },
+    };
+    const derived = deriveOrder(order, 0);
+
+    const parts = createOrderParts({
+      order,
+      seedUtxo: {
+        input: { txHash: order.seed.txHash, outputIndex: 0 },
+        output: {
+          address: order.terms.seller,
+          amount: [{ unit: "lovelace", quantity: "20000000" }],
+        },
+      },
+    });
+
+    // R03 is checked on-chain against the *output* value, so the mint must land
+    // in the escrow output — not in the buyer's change.
+    const outputs = parts.filter(
+      (part) => part !== null && part.kind === "output",
+    ) as { output: { address: string; amount: Record<string, unknown> } }[];
+    const escrow = outputs.find(
+      (part) => part.output.address === derived.escrowAddress,
+    );
+    expect(escrow).toBeDefined();
+
+    const amount = escrow!.output.amount as {
+      coin: string;
+      multiasset?: Record<string, Record<string, string | bigint>>;
+    };
+    expect(amount.coin).toBe("7000000");
+    expect(String(amount.multiasset?.[derived.policyId]?.[order.orderId])).toBe(
+      "1",
+    );
+  });
+
   it("encodes the ABI exactly as lib/tracefi.ak declares it", () => {
     const datum = escrowDatumToData({
       order: { policyId: "aa".repeat(28), tokenName: "54465f4f52444552" },

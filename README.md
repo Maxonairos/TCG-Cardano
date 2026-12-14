@@ -44,9 +44,11 @@ are separate deliverables built on the same off-chain library.
   compiler `v1.1.24` in `on-chain/aiken.toml`)
 - [Node.js](https://nodejs.org) 22+
 - [just](https://just.systems)
-- Optional: [Yaci DevKit](https://devkit.yaci.xyz) (`npm i -g yaci-devkit`) for
-  the local chain and the end-to-end suites; it requires Docker and is
-  supported on Linux x64 / macOS arm64.
+- Optional: [Yaci DevKit](https://devkit.yaci.xyz) **0.12+** (`yaci-cli`) for the
+  local chain and the end-to-end suites. The blueprint is Plutus V3, so the devnet
+  must be Conway-capable — the old Docker image is not. Yaci ships for Linux x64 /
+  macOS arm64; on Windows the devnet runs inside WSL2 (the component's scripts
+  forward to it, so `just` works unchanged). See `devnet/README.md`.
 
 ## Quick start
 
@@ -110,7 +112,7 @@ just -f off-chain/Justfile resolve  <unit> seller|buyer
 
 # Devnet
 just -f devnet/Justfile dev       # persistent devnet; writes INDEXER_URL/YACI_ADMIN_URL to .env
-just -f devnet/Justfile test      # ephemeral devnet + integration smoke test
+just -f devnet/Justfile test      # ephemeral devnet: smoke test + off-chain end-to-end suite
 just -f devnet/Justfile clean
 ```
 
@@ -145,13 +147,13 @@ UTxO before shipping).
 | Suite | Where | Needs |
 |-------|-------|-------|
 | Validator unit tests (22) | `on-chain/validators/*.ak` | `aiken` |
-| Off-chain ABI / derivation tests (8) | `off-chain/src/contract.test.ts` | `npm` (offline) |
+| Off-chain ABI / derivation tests (9) | `off-chain/src/contract.test.ts` | `npm` (offline) |
 | Connection-seam tests (6) | `off-chain/src/node.test.ts` | `npm` (offline) |
 | Devnet end-to-end: create → release / refund / resolve | `off-chain/src/contract.integration.test.ts` | a Yaci devnet |
-| Devnet smoke test | `devnet/integration.test.mjs` | a Yaci devnet |
+| Devnet smoke test: chain, Plutus V3 cost model, blueprint | `devnet/integration.test.mjs` | a Yaci devnet |
 
 The end-to-end suites self-skip when no devnet is reachable, so `just test` is
-green without Docker. The mandatory scenarios from the proposal (wrong amount,
+green on a machine without Yaci DevKit. The mandatory scenarios from the proposal (wrong amount,
 unauthorized release, release without conditions, refund before/after the
 deadline, double execution, double mint, unauthorized arbiter) are mapped to
 named tests at the end of the specification.

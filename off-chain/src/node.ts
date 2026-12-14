@@ -183,26 +183,79 @@ class UtxoRpcProvider extends U5CProvider {
   }
 }
 
-/** Yaci DevKit's live Shelley genesis → Mesh `customNetwork` slot clock. */
-async function yaciNetworkConfig(adminUrl: string): Promise<NetworkInput> {
-  const res = await fetch(
-    `${trimSlash(adminUrl)}/local-cluster/api/admin/devnet/genesis/shelley`,
-    { signal: AbortSignal.timeout(15_000) },
-  );
-  if (!res.ok) {
-    throw new Error(`Fetching the devnet genesis failed: HTTP ${res.status}`);
+// Yaci DevKit's fixed chain parameters (see its genesis defaults).
+const YACI_PROTOCOL_MAGIC = 42;
+const YACI_EPOCH_LENGTH = 500;
+const YACI_SLOT_LENGTH_MS = 1_000;
+
+type YaciGenesis = {
+  systemStart: string;
+  slotLength: number;
+  epochLength?: number;
+};
+
+/** The live Shelley genesis, on CLI versions that expose it (0.11+). */
+async function fetchYaciGenesis(adminUrl: string): Promise<YaciGenesis | null> {
+  try {
+    const res = await fetch(
+      `${trimSlash(adminUrl)}/local-cluster/api/admin/devnet/genesis/shelley`,
+      { signal: AbortSignal.timeout(15_000) },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as YaciGenesis;
+  } catch {
+    return null;
   }
-  const shelley = (await res.json()) as {
-    systemStart: string;
-    slotLength: number;
-    epochLength?: number;
-  };
+}
+
+/**
+ * Yaci DevKit's slot clock → Mesh `customNetwork`.
+ *
+ * The current CLI serves its live Shelley genesis over the admin API. The
+ * published Docker image (`bloxbean/yaci-devkit`, the only option on Windows)
+ * ships an older CLI without that route, so fall back to a recent block: Yaci
+ * forges one block per slot from `systemStart` and stamps each block with its
+ * slot time, which makes `systemStart = block.time - block.slot × slotLength`
+ * exact for the slot length it uses (1 s).
+ */
+async function yaciNetworkConfig(
+  adminUrl: string,
+  baseUrl: string,
+): Promise<NetworkInput> {
+  const genesis = await fetchYaciGenesis(adminUrl);
+  if (genesis) {
+    return customNetwork({
+      name: "yaci-devnet",
+      networkId: 0,
+      magic: YACI_PROTOCOL_MAGIC,
+      systemStart: genesis.systemStart,
+      slotLengthMs: genesis.slotLength * 1000, // seconds → milliseconds
+      epochLength: genesis.epochLength ?? YACI_EPOCH_LENGTH,
+    });
+  }
+
+  const res = await fetch(`${trimSlash(baseUrl)}/blocks/latest`, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `Fetching the devnet genesis and its latest block both failed ` +
+        `(latest block: HTTP ${res.status}).`,
+    );
+  }
+  const block = (await res.json()) as { time?: number; slot?: number };
+  const time = Number(block.time);
+  const slot = Number(block.slot);
+  if (!Number.isFinite(time) || !Number.isFinite(slot)) {
+    throw new Error("The devnet's latest block has no usable time/slot.");
+  }
   return customNetwork({
     name: "yaci-devnet",
     networkId: 0,
-    systemStart: shelley.systemStart,
-    slotLengthMs: shelley.slotLength * 1000, // seconds → milliseconds
-    epochLength: shelley.epochLength ?? 432000,
+    magic: YACI_PROTOCOL_MAGIC,
+    systemStart: (time - (slot * YACI_SLOT_LENGTH_MS) / 1000) * 1000,
+    slotLengthMs: YACI_SLOT_LENGTH_MS,
+    epochLength: YACI_EPOCH_LENGTH,
   });
 }
 
@@ -218,7 +271,10 @@ export async function createConnection(
     const provider = new YaciProvider(env.provider.baseUrl, env.provider.adminUrl);
     return {
       provider,
-      network: await yaciNetworkConfig(env.provider.adminUrl),
+      network: await yaciNetworkConfig(
+        env.provider.adminUrl,
+        env.provider.baseUrl,
+      ),
       networkId: 0,
       providerKind: "yaci",
     };

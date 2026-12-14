@@ -434,7 +434,12 @@ export function createOrderParts(input: {
     }),
     output({
       address: derived.escrowAddress,
-      value: lovelaceValue(order.terms.amount),
+      // The NFT must land in this same output: R03 requires the escrow UTxO to
+      // hold the agreed amount *and* the order NFT.
+      value: [
+        ...lovelaceValue(order.terms.amount),
+        { unit: derived.unit, quantity: "1" },
+      ],
       datum: { type: "inline", data: escrowDatumToData(derived.datum) },
     }),
     authorizationParts(order.terms.buyer, undefined),

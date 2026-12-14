@@ -93,9 +93,13 @@ const state: {
         const client = state.client;
 
         const sellerAddress = await sellerAddressOf(state.connection);
-        const terms = await terms(client, sellerAddress, {
+        // A release carries an upper validity bound (invalidHereafter), and a
+        // devnet's forecast horizon is only ~3k/f slots (~5 min with Yaci's
+        // default k). A deadline farther ahead is rejected as
+        // `TimeTranslationPastHorizon`; 90 s stays well inside it.
+        const terms = await makeTerms(client, sellerAddress, {
           amountAda: 25,
-          deadline: Date.now() + 60 * 60_000,
+          deadline: Date.now() + 90_000,
         });
 
         const opened = await client.createOrder("TF_ORDER_E2E_1", terms);
@@ -130,7 +134,7 @@ const state: {
 
         const sellerAddress = await sellerAddressOf(state.connection);
         // Deadline already in the past: a release is impossible from the start.
-        const terms = await terms(client, sellerAddress, {
+        const terms = await makeTerms(client, sellerAddress, {
           amountAda: 15,
           deadline: Date.now() - 60_000,
         });
@@ -154,7 +158,7 @@ const state: {
         const client = state.client;
 
         const sellerAddress = await sellerAddressOf(state.connection);
-        const terms = await terms(client, sellerAddress, {
+        const terms = await makeTerms(client, sellerAddress, {
           amountAda: 15,
           deadline: Date.now() + 24 * 60 * 60_000,
         });
@@ -174,7 +178,7 @@ const state: {
 
         const sellerAddress = await sellerAddressOf(state.connection);
         // The buyer is also the arbiter here (a single throwaway devnet key).
-        const terms = await terms(client, sellerAddress, {
+        const terms = await makeTerms(client, sellerAddress, {
           amountAda: 20,
           deadline: Date.now() + 60 * 60_000,
         });
@@ -195,7 +199,7 @@ async function sellerAddressOf(connection: ChainConnection): Promise<string> {
   return seller.getChangeAddress();
 }
 
-async function terms(
+async function makeTerms(
   client: TraceFiClient,
   seller: string,
   options: { amountAda: number; deadline: number },
