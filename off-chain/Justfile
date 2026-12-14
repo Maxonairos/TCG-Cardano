@@ -26,6 +26,12 @@ test: _install
 dev: _install
     npm run start
 
+# HTTP API for the Java backend (and anything else that is not TypeScript): the
+# transaction half of the protocol only, over the same client the CLI uses.
+# Port: CHAIN_API_PORT (default 4000); token: CHAIN_API_TOKEN.
+serve: _install
+    npm run --silent serve
+
 # The wallet address and the escrow script address.
 address: _install
     npx tsx src/cli.ts address

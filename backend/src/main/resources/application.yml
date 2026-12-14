@@ -1,0 +1,39 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: tracefi-backend
+  # H2 in PostgreSQL mode keeps `just build` / `just test` runnable with no
+  # external infrastructure. Point at a real database with
+  # `--spring.profiles.active=postgres` (see application-postgres.yml).
+  datasource:
+    url: jdbc:h2:mem:tracefi;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  h2:
+    console:
+      enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+# The escrow protocol's transaction layer is the off-chain TypeScript service
+# (`just -f off-chain/Justfile serve`). The backend never builds a transaction
+# itself: it asks that service and records the result.
+tracefi:
+  chain:
+    base-url: ${CHAIN_API_URL:http://localhost:4000}
+    token: ${CHAIN_API_TOKEN:}
+    timeout-seconds: ${CHAIN_API_TIMEOUT:120}
+  # Seeds one company, one producer, one buyer and one offer so the frontend has
+  # something to show on a fresh database.
+  demo-data: ${TRACEFI_DEMO_DATA:true}
+  # The dev frontend (Vite) runs on another origin.
+  cors-allowed-origins: ${TRACEFI_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}

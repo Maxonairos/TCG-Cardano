@@ -1,0 +1,5 @@
+# Frontend build artifacts (the root .gitignore covers node_modules/ but only
+# off-chain/dist, so the local bundle is ignored here).
+node_modules/
+dist/
+*.tsbuildinfo

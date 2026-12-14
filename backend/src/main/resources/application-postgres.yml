@@ -1,0 +1,12 @@
+# PostgreSQL profile: `SPRING_PROFILES_ACTIVE=postgres`.
+# The proposal asks for PostgreSQL for the operational data; the default profile
+# uses in-memory H2 so the project stays runnable without any service.
+spring:
+  datasource:
+    url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/tracefi}
+    username: ${JDBC_DATABASE_USERNAME:tracefi}
+    password: ${JDBC_DATABASE_PASSWORD:tracefi}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
