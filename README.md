@@ -67,15 +67,21 @@ template; real secrets belong in `.env.local` (gitignored).
 
 | Key | Meaning |
 |-----|---------|
-| `CARDANO_NETWORK` | `preview` \| `preprod` \| `mainnet` (default `preview`). |
+| `CARDANO_NETWORK` | `preview` \| `preprod` \| `mainnet` (default `preview`; this project targets `preprod`). |
 | `INDEXER_URL` | Blockfrost-compatible API base URL. Written by the devnet component's `just dev`; blank means "use a public provider". |
 | `YACI_ADMIN_URL` | Yaci admin API. Set together with `INDEXER_URL` on a local devnet; supplies the live genesis slot clock and the faucet. |
-| `DEMETER_API_KEY` | Required only when `INDEXER_URL` is blank: Demeter's Blockfrost-compatible endpoint. |
+| `UTXORPC_URL` | Demeter UTxO RPC (U5C) endpoint, e.g. `https://cardano-preprod.utxorpc-m1.demeter.run`. |
+| `UTXORPC_API_KEY` | The `utxorpc…` key for that endpoint. Cost models are read from Koios, since U5C does not serve them. |
+| `DEMETER_API_KEY` | Demeter's Blockfrost-compatible key, used only when no local devnet and no UTxO RPC endpoint are configured. |
 | `MNEMONIC` | Wallet that signs transactions. A throwaway test wallet on a devnet. |
 
 Resolution order for the provider: local Yaci devnet (`INDEXER_URL` +
-`YACI_ADMIN_URL`) → any Blockfrost-compatible `INDEXER_URL` → Demeter. Nothing
-in the code names the tool that wrote the values.
+`YACI_ADMIN_URL`) → Demeter UTxO RPC (`UTXORPC_URL` + `UTXORPC_API_KEY`) →
+any Blockfrost-compatible `INDEXER_URL` → Demeter's Blockfrost API. Nothing in
+the code names the tool that wrote the values.
+
+Secrets (`UTXORPC_API_KEY`, `DEMETER_API_KEY`, `MNEMONIC`) belong in
+`.env.local`, which is gitignored and loaded before `.env`.
 
 ## Commands
 
@@ -139,7 +145,8 @@ UTxO before shipping).
 | Suite | Where | Needs |
 |-------|-------|-------|
 | Validator unit tests (22) | `on-chain/validators/*.ak` | `aiken` |
-| Off-chain ABI / derivation tests | `off-chain/src/contract.test.ts` | `npm` (offline) |
+| Off-chain ABI / derivation tests (8) | `off-chain/src/contract.test.ts` | `npm` (offline) |
+| Connection-seam tests (6) | `off-chain/src/node.test.ts` | `npm` (offline) |
 | Devnet end-to-end: create → release / refund / resolve | `off-chain/src/contract.integration.test.ts` | a Yaci devnet |
 | Devnet smoke test | `devnet/integration.test.mjs` | a Yaci devnet |
 
@@ -151,9 +158,13 @@ named tests at the end of the specification.
 
 ## Deploying to a testnet
 
-1. Fund a wallet and put its mnemonic in `.env.local` as `MNEMONIC`.
-2. Set `CARDANO_NETWORK=preprod` and either `INDEXER_URL` (Blockfrost-compatible
-   endpoint) or `DEMETER_API_KEY`.
+1. Fund a wallet (e.g. from the [Cardano testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet))
+   and put its mnemonic in `.env.local` as `MNEMONIC`.
+2. Set `CARDANO_NETWORK=preprod` and pick a provider in `.env.local`:
+   - Demeter UTxO RPC: `UTXORPC_URL=https://cardano-preprod.utxorpc-m1.demeter.run`
+     + `UTXORPC_API_KEY` (a `utxorpc…` key); or
+   - any Blockfrost-compatible `INDEXER_URL`; or
+   - `DEMETER_API_KEY` (a `dmtr…` Blockfrost key).
 3. `just build`, then `just -f off-chain/Justfile create …` to open a real
    order. The escrow script is unparameterised, so its address is the same for
    every order; each order's policy is derived from its seed.

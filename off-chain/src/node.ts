@@ -365,7 +365,7 @@ export class TraceFiClient {
   }
 
   /**
-   * CU01–CU03: open an operation. Mints the order NFT and locks `terms.amount`
+   * CU06: open an operation. Mints the order NFT and locks `terms.amount`
    * at the escrow script. The wallet must be the buyer named in `terms`.
    */
   async createOrder(
@@ -422,21 +422,21 @@ export class TraceFiClient {
     return { escrowUtxo: utxo, order, derived: deriveOrder(order, this.networkId) };
   }
 
-  /** CU06–CU08: release the funds to the seller (buyer signs). */
+  /** CU09-CU10: release the funds to the seller (buyer signs). */
   release(escrowUtxo: UTxO, order: OrderDescriptor): Promise<string> {
     return this.submit(
       releaseParts({ escrowUtxo, order, networkId: this.networkId }),
     );
   }
 
-  /** CU09–CU10: refund the buyer after the deadline (buyer signs). */
+  /** CU11: refund the buyer after the deadline (buyer signs). */
   refund(escrowUtxo: UTxO, order: OrderDescriptor): Promise<string> {
     return this.submit(
       refundParts({ escrowUtxo, order, networkId: this.networkId }),
     );
   }
 
-  /** CU11–CU12: the arbiter resolves the dispute (arbiter signs). */
+  /** CU12: the arbiter resolves the dispute (arbiter signs). */
   resolve(
     escrowUtxo: UTxO,
     order: OrderDescriptor,

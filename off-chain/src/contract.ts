@@ -16,10 +16,10 @@
  * degrades to a clear error instead of crashing at import time.
  *
  * Mapping to the proposal:
- *   CU01–CU03  `createOrderParts`  (R01 buyer signs, R02 exact amount, R03 escrow lock)
- *   CU06–CU08  `releaseParts`      (R04 buyer signs, R05 pays the seller before the deadline)
- *   CU09–CU10  `refundParts`       (R06 buyer refunds after the deadline)
- *   CU11–CU12  `resolveParts`      (R08 arbiter decides the dispute)
+ *   CU06       `createOrderParts`  (R01 buyer signs, R02 exact amount, R03 escrow lock)
+ *   CU09–CU10  `releaseParts`      (R04 buyer signs, R05 pays the seller before the deadline)
+ *   CU11       `refundParts`       (R06 buyer refunds after the deadline)
+ *   CU12       `resolveParts`      (R08 arbiter decides the dispute)
  *   R07        every resolution burns the order NFT (`Close`)
  */
 
@@ -393,7 +393,7 @@ function assertLockableAmount(amount: bigint): void {
 }
 
 /**
- * CU01–CU03 / R01–R03: open an operation.
+ * CU06 / R01–R03: open an operation.
  *
  * Spends the seed UTxO (making the policy one-shot), mints exactly one order
  * NFT and locks the agreed amount — and the NFT — at the escrow script with the
@@ -479,7 +479,7 @@ function resolutionParts(input: {
 }
 
 /**
- * CU06–CU08 / R04–R05: the buyer confirms delivery.
+ * CU09-CU10 / R04–R05: the buyer confirms delivery.
  *
  * Valid only inside the agreed deadline and only paying the seller named in the
  * datum, exactly the agreed amount. The buyer must sign.
@@ -500,7 +500,7 @@ export function releaseParts(input: {
 }
 
 /**
- * CU09–CU10 / R06: the buyer recovers the funds after the deadline.
+ * CU11 / R06: the buyer recovers the funds after the deadline.
  *
  * The transaction's validity interval starts strictly after the deadline, so a
  * refund can never race a release.
@@ -523,7 +523,7 @@ export function refundParts(input: {
 }
 
 /**
- * CU11–CU12 / R08: the arbiter resolves a dispute, sending the funds to either
+ * CU12 / R08: the arbiter resolves a dispute, sending the funds to either
  * party named in the datum. Only the arbiter can sign this resolution.
  */
 export function resolveParts(input: {
